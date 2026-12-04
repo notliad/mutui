@@ -18,6 +18,7 @@ pub fn render(frame: &mut Frame, app: &App, mouse_map: &mut MouseMap) {
         .constraints([
             Constraint::Length(1), // tabs
             Constraint::Min(5),    // main content
+            Constraint::Length(u16::from(app.status.playback_error.is_some())),
             Constraint::Length(1), // one-line shortcuts bar
         ])
         .split(frame.area());
@@ -87,7 +88,10 @@ pub fn render(frame: &mut Frame, app: &App, mouse_map: &mut MouseMap) {
         render_delete_library_folder_select_popup(frame, app, mouse_map);
     }
 
-    player_bar::render(frame, app, mouse_map, chunks[2]);
+    if let Some(error) = &app.status.playback_error {
+        frame.render_widget(Paragraph::new(error.as_str()).fg(Color::Red), chunks[2]);
+    }
+    player_bar::render(frame, app, mouse_map, chunks[3]);
 
     if app.show_shortcuts_popup {
         render_shortcuts_popup(frame, app, mouse_map);
