@@ -1,4 +1,5 @@
 use anyhow::Result;
+use libmpv2::{events::Event, mpv_end_file_reason};
 use log::{debug, error, info};
 use mutui_common::{encode_message, DaemonStatus, PlayerState, Request, Response, Track};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ pub struct Daemon {
     pub autoplay_enabled: bool,
     pub autoplay_results: Vec<Track>,
     pub autoplay_next_index: usize,
+    playback_error: Option<String>,
     status_revision: watch::Sender<u64>,
 }
 
@@ -38,6 +40,7 @@ impl Daemon {
             autoplay_enabled: false,
             autoplay_results: Vec::new(),
             autoplay_next_index: 0,
+            playback_error: None,
             status_revision,
         })
     }
@@ -84,6 +87,7 @@ impl Daemon {
 
         DaemonStatus {
             state,
+            playback_error: self.playback_error.clone(),
             current_track: self.queue.current_track().cloned(),
             position: self.mpv.get_time_pos(),
             duration: self.mpv.get_duration(),
@@ -95,11 +99,16 @@ impl Daemon {
         }
     }
 
-    fn play_current(&self) -> Result<()> {
+    fn play_current(&mut self) -> Result<()> {
+        self.playback_error = None;
+        // Events already queued belong to the previous playback attempt.
+        while self.mpv.next_event().is_some() {}
         if let Some(track) = self.queue.current_track() {
             info!("Playing: {} - {}", track.title, track.artist);
-            self.mpv.loadfile(&track.url)?;
-            self.mpv.play()?;
+            if let Err(err) = self.mpv.loadfile(&track.url).and_then(|()| self.mpv.play()) {
+                self.playback_error = Some(err.to_string());
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -132,6 +141,7 @@ impl Daemon {
                 Response::Ok
             }
             Request::Stop => {
+                self.playback_error = None;
                 if let Err(e) = self.mpv.stop() {
                     return Response::Error(e.to_string());
                 }
@@ -202,6 +212,7 @@ impl Daemon {
                 Response::Ok
             }
             Request::ClearQueue => {
+                self.playback_error = None;
                 self.queue.clear();
                 self.autoplay_next_index = 0;
                 let _ = self.mpv.stop();
@@ -320,22 +331,36 @@ fn request_changes_mpris(req: &Request) -> bool {
 /// Check if the mpv playback has ended and auto-advance to the next track.
 pub async fn check_track_ended(daemon: &Arc<Mutex<Daemon>>) {
     let mut d = daemon.lock().await;
+    let mut ended = false;
+    let mut playback_error = None;
+    while let Some(event) = d.mpv.next_event() {
+        match event {
+            Ok(Event::StartFile) => {
+                ended = false;
+                playback_error = None;
+            }
+            Ok(Event::EndFile(mpv_end_file_reason::Eof)) => ended = true,
+            Err(err) => {
+                ended = false;
+                playback_error = Some(format!("mpv could not play the track: {err}"));
+            }
+            _ => {}
+        }
+    }
+
     if d.queue.is_empty() {
         return;
     }
 
-    let idle = d.mpv.is_idle();
-    if idle && d.queue.current_track().is_some() {
-        if d.queue.next() {
+    if let Some(message) = playback_error {
+        error!("{message}");
+        d.playback_error = Some(message);
+        d.notify_status_changed();
+    } else if ended {
+        if d.queue.next() || (d.append_next_autoplay_track() && d.queue.next()) {
             let _ = d.play_current();
-            d.notify_status_changed();
-            return;
         }
-
-        if d.append_next_autoplay_track() && d.queue.next() {
-            let _ = d.play_current();
-            d.notify_status_changed();
-        }
+        d.notify_status_changed();
     }
 }
 

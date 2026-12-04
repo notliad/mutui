@@ -54,6 +54,8 @@ pub enum PlayerState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub state: PlayerState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_error: Option<String>,
     pub current_track: Option<Track>,
     pub position: f64,
     pub duration: f64,
@@ -70,6 +72,7 @@ impl Default for DaemonStatus {
     fn default() -> Self {
         Self {
             state: PlayerState::Stopped,
+            playback_error: None,
             current_track: None,
             position: 0.0,
             duration: 0.0,

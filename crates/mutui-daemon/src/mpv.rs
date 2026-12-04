@@ -1,5 +1,5 @@
 use anyhow::Result;
-use libmpv2::Mpv;
+use libmpv2::{events::Event, Mpv};
 use log::{info, warn};
 
 const MUTUI_SINK: &str = "mutui_sink";
@@ -34,7 +34,11 @@ impl MpvHandle {
             init.set_option("vo", "null")?;
             init.set_option("video", "no")?;
             init.set_option("ytdl", "yes")?;
-            init.set_option("ytdl-format", "bestaudio/best")?;
+            // YouTube can reject direct media URLs while the HLS stream still works.
+            init.set_option(
+                "ytdl-format",
+                "bestaudio[protocol^=m3u8]/best[protocol^=m3u8]/bestaudio/best",
+            )?;
             if let Some(ref dev) = audio_device {
                 init.set_option("audio-device", dev.as_str())?;
             }
@@ -112,6 +116,10 @@ impl MpvHandle {
         self.mpv
             .get_property::<bool>("idle-active")
             .unwrap_or(true)
+    }
+
+    pub fn next_event(&mut self) -> Option<libmpv2::Result<Event<'_>>> {
+        self.mpv.wait_event(0.0)
     }
 
     pub fn shutdown(&self) {
